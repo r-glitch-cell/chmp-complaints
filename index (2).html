@@ -1,0 +1,669 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8"/>
+  <meta name="viewport" content="width=device-width, initial-scale=1.0"/>
+  <title>GP Practice Complaints Manager</title>
+  <link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🏥</text></svg>"/>
+  <script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+  <script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+  <script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+  <style>
+    *{box-sizing:border-box}
+    body{margin:0;padding:0;font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',sans-serif;background:#f8fafc}
+    @keyframes spin{from{transform:rotate(0deg)}to{transform:rotate(360deg)}}
+  </style>
+</head>
+<body>
+<div id="root"></div>
+<script type="text/babel">
+const { useState, useEffect, useCallback } = React;
+
+// ─── Constants ────────────────────────────────────────────────────────────────
+const CATEGORIES = ["Communication failure","Prescription / medication","Appointment / access","Clinical care","Staff attitude / behaviour","Other"];
+const STATUSES   = ["New","Acknowledged","Under Investigation","Response Sent","Escalated","Resolved"];
+const ESCALATION = ["None","Referred to ICB","Referred to PHSO","Legal action threatened"];
+const STATUS_COLORS = {
+  "New":                 {bg:"#e0f2fe",color:"#0369a1"},
+  "Acknowledged":        {bg:"#fef9c3",color:"#854d0e"},
+  "Under Investigation": {bg:"#ffedd5",color:"#9a3412"},
+  "Response Sent":       {bg:"#ede9fe",color:"#5b21b6"},
+  "Escalated":           {bg:"#fee2e2",color:"#991b1b"},
+  "Resolved":            {bg:"#dcfce7",color:"#166534"},
+};
+const COMPLIANCE_ITEMS = [
+  {id:"ack3",     label:"Acknowledged within 3 working days"},
+  {id:"informed", label:"Complainant informed of process and timescales"},
+  {id:"staff",    label:"Relevant staff identified and spoken to"},
+  {id:"records",  label:"Clinical / administrative records reviewed"},
+  {id:"rootcause",label:"Root cause of complaint identified"},
+  {id:"apology",  label:"Apology offered (Duty of Candour)"},
+  {id:"learning", label:"Learning and improvement actions documented"},
+  {id:"response", label:"Full written response sent (max 6 months)"},
+  {id:"phso",     label:"Complainant informed of right to escalate to PHSO"},
+  {id:"cqc",      label:"Complaint recorded per CQC requirements"},
+];
+const blankComp = () => Object.fromEntries(COMPLIANCE_ITEMS.map(i=>[i.id,false]));
+
+// ─── Investigation Questions ──────────────────────────────────────────────────
+const UNIVERSAL_QUESTIONS = [
+  {id:"clinician_input",    text:"Has a clinician reviewed this complaint and provided a statement?",                        type:"yesno+text",detail:"Summarise the clinician's findings (no patient identifiers):",              detailPlaceholder:"e.g. The clinician confirmed the prescription was processed correctly but there was a delay in dispensing…"},
+  {id:"records_reviewed",   text:"Have the relevant records been reviewed (clinical notes, appointment logs, letters)?",     type:"yesno+text",detail:"What did the records show?",                                             detailPlaceholder:"e.g. Records confirm the patient was seen. Notes indicate…"},
+  {id:"complainant_spoken", text:"Has the complainant been spoken to directly as part of the investigation?",                type:"yesno+text",detail:"What were the key points from that conversation?",                       detailPlaceholder:"e.g. Spoke with the complainant. They confirmed their main concern was…"},
+  {id:"recurrence_actions", text:"Have any actions been identified to prevent this issue recurring?",                        type:"yesno+text",detail:"Describe the actions being taken:",                                       detailPlaceholder:"e.g. The team will implement a new reminder system. Staff will receive additional training on…"},
+  {id:"additional_context", text:"Is there anything else the AI should know when drafting this response?",                   type:"text",      placeholder:"e.g. Long-standing patient. Complaint also made verbally at reception…"},
+];
+const CATEGORY_QUESTIONS = {
+  "Communication failure":[
+    {id:"phone_records",    text:"Have phone records or call logs been reviewed?",                                         type:"yesno+text",detail:"What did the phone records show?",                                      detailPlaceholder:"e.g. Call logs show 2 calls received. The first was disconnected…"},
+    {id:"comms_sys_failure",text:"Was this a system or process failure (e.g. results not sent, letters not generated)?",  type:"yesno+text",detail:"Describe the system or process failure identified:",                    detailPlaceholder:"e.g. The lab result was received but not flagged for review…"},
+    {id:"results_delay",    text:"Did the complaint relate to a delay in communicating test results?",                    type:"yesno+text",detail:"What was the timeline and reason for the delay?",                       detailPlaceholder:"e.g. Results were received but not actioned for [n] days due to…"},
+  ],
+  "Prescription / medication":[
+    {id:"prescription_records",text:"Have the prescription records and dispensing logs been reviewed?",                   type:"yesno+text",detail:"What did the prescription records show?",                               detailPlaceholder:"e.g. Records show the repeat request was submitted. A delay occurred due to…"},
+    {id:"medication_critical",  text:"Was the medication critical or time-sensitive (e.g. for a long-term condition)?",  type:"yesno+text",detail:"Provide context about the medication's importance:",                    detailPlaceholder:"e.g. The medication manages a chronic condition and interruption can cause significant symptoms…"},
+    {id:"dispensing_error",     text:"Was there a dispensing error or incorrect medication issued?",                      type:"yesno+text",detail:"Describe what happened and what immediate action was taken:",            detailPlaceholder:"e.g. An incorrect dosage was issued. The patient was contacted…"},
+    {id:"pharmacy_involved",    text:"Was a pharmacy involved, and have they been contacted as part of the investigation?",type:"yesno+text",detail:"What was the pharmacy's response or finding?",                       detailPlaceholder:"e.g. The pharmacy confirmed the prescription was dispensed as written but…"},
+  ],
+  "Appointment / access":[
+    {id:"appt_records",      text:"Have appointment records and booking logs been reviewed?",                             type:"yesno+text",detail:"What did the appointment records show?",                                 detailPlaceholder:"e.g. Records show the patient contacted the surgery. Available appointments were…"},
+    {id:"triage_appropriate",text:"Was the patient triaged appropriately at the time of contact?",                       type:"yesno+text",detail:"Explain the triage process and outcome:",                               detailPlaceholder:"e.g. The patient was triaged using standard telephone triage. Urgency was assessed as routine and…"},
+    {id:"capacity_issues",   text:"Were there known capacity or staffing pressures at the time?",                        type:"yesno+text",detail:"Provide context about the capacity situation:",                          detailPlaceholder:"e.g. The surgery was operating with reduced capacity due to staff absence…"},
+  ],
+  "Clinical care":[
+    {id:"senior_review",      text:"Has a senior clinician reviewed the clinical management of this case?",               type:"yesno+text",detail:"What was their clinical assessment?",                                   detailPlaceholder:"e.g. Reviewed by our clinical lead. They assessed the decision was in line with guidelines, however…"},
+    {id:"guidelines_followed",text:"Were relevant clinical guidelines followed at the time?",                             type:"yesno+text",detail:"Provide detail on guideline compliance:",                               detailPlaceholder:"e.g. NICE guidelines were followed. The referral threshold was met…"},
+    {id:"safety_concern",     text:"Does this complaint raise a patient safety concern requiring formal reporting (Datix)?",type:"yesno+text",detail:"Describe the safety concern and any reporting already undertaken:",  detailPlaceholder:"e.g. A significant event review has been initiated…"},
+    {id:"diagnosis_concern",  text:"Does the complaint relate to a concern about diagnosis or delayed diagnosis?",        type:"yesno+text",detail:"What is the clinical position on the diagnosis pathway?",               detailPlaceholder:"e.g. The clinical record shows the patient presented with symptoms…"},
+  ],
+  "Staff attitude / behaviour":[
+    {id:"staff_spoken_to", text:"Has the member(s) of staff involved been spoken to as part of the investigation?",      type:"yesno+text",detail:"What was their account of the interaction?",                           detailPlaceholder:"e.g. Spoke with the staff member. They described the interaction as…"},
+    {id:"other_accounts",  text:"Were there any other witnesses or accounts of the interaction?",                         type:"yesno+text",detail:"Summarise what other accounts indicate:",                               detailPlaceholder:"e.g. A colleague present confirms the patient appeared distressed…"},
+    {id:"training_offered",text:"Has any support, coaching, or training been offered to the staff member as a result?",  type:"yesno+text",detail:"Describe any support or training being provided:",                      detailPlaceholder:"e.g. The staff member will undertake refresher training in communication skills…"},
+    {id:"hr_process",      text:"Has this complaint triggered a formal HR or conduct process?",                           type:"yesno+text",detail:"Describe the process underway (do not include outcome):",               detailPlaceholder:"e.g. The matter has been referred to HR…"},
+  ],
+  "Other":[],
+};
+
+// ─── PII Detection ────────────────────────────────────────────────────────────
+const PII_RULES = [
+  {id:"email",   label:"Email address",      regex:/[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}/g},
+  {id:"phone",   label:"Phone number",       regex:/(\+44\s?|0)(\d\s?){9,11}/g},
+  {id:"nhs",     label:"NHS number",         regex:/\b\d{3}[\s\-]?\d{3}[\s\-]?\d{4}\b/g},
+  {id:"postcode",label:"UK postcode",        regex:/\b[A-Z]{1,2}\d[A-Z\d]?\s?\d[A-Z]{2}\b/gi},
+  {id:"dob",     label:"Date of birth",      regex:/\b(0?[1-9]|[12]\d|3[01])[\/\-\.](0?[1-9]|1[0-2])[\/\-\.](\d{2}|\d{4})\b/g},
+  {id:"fullname",label:"Possible full name", regex:/\b([A-Z][a-z]{1,20})\s([A-Z][a-z]{1,20})\b/g},
+];
+const SKIP   = ["Practice Manager","Dear Patient","Dear Mr","Dear Ms","Dear Mrs","Yours Sincerely","Yours Faithfully","Kind Regards","National Health","Service Ombudsman","Parliamentary Health"];
+const COMMON = new Set(["the","and","for","are","but","not","you","all","can","her","was","one","our","out","day","get","has","him","his","how","its","may","new","now","old","see","two","who","did","let","put","say","she","too","use","way","any","came","come","dear","from","good","have","here","into","just","know","like","look","made","make","more","most","much","need","only","over","part","same","take","tell","than","that","them","then","they","this","time","very","well","went","were","what","when","with","your","after","about","above","again","along","could","every","first","found","given","going","other","right","since","still","their","there","these","those","under","until","where","while","which","would","before","around","during","within","between","through","without","however","because","against","further","several","another","perhaps","already","towards","nothing","someone","outside","include","anyone"]);
+function detectPII(text){
+  if(!text)return[];
+  const found=[];
+  for(const rule of PII_RULES){
+    for(const m of [...text.matchAll(rule.regex)]){
+      if(rule.id==="fullname"){
+        if(SKIP.some(s=>m[0].toLowerCase()===s.toLowerCase()))continue;
+        if(m[0].toLowerCase().split(" ").some(p=>COMMON.has(p)))continue;
+      }
+      if(!found.some(f=>f.match===m[0]&&f.ruleId===rule.id))found.push({ruleId:rule.id,label:rule.label,match:m[0]});
+    }
+  }
+  return found;
+}
+function checkFields(fields){
+  const issues=[];
+  for(const f of fields)for(const h of detectPII(f.value||""))if(!issues.some(i=>i.match===h.match))issues.push({field:f.label,...h});
+  return issues;
+}
+
+// ─── Settings ─────────────────────────────────────────────────────────────────
+const SETTINGS_KEY = "gp-settings-v1";
+function getSettings(){try{return JSON.parse(localStorage.getItem(SETTINGS_KEY)||"{}");}catch(_){return{};}}
+function saveSettingsToStorage(s){localStorage.setItem(SETTINGS_KEY,JSON.stringify(s));}
+
+// ─── JSONbin shared storage ───────────────────────────────────────────────────
+// JSONbin.io is a free service for storing JSON data in the cloud.
+// All staff using the same "Sharing Code" will read and write the same data.
+async function jsonbinLoad(settings){
+  if(!settings.binKey||!settings.binId)return null;
+  try{
+    const res=await Promise.race([
+      fetch(`https://api.jsonbin.io/v3/b/${settings.binId}/latest`,{
+        headers:{"X-Master-Key":settings.binKey,"X-Bin-Meta":"false"},
+      }),
+      new Promise((_,rej)=>setTimeout(()=>rej(new Error("timeout")),7000)),
+    ]);
+    if(!res.ok)return null;
+    const json=await res.json();
+    return json.record||{complaints:[],repository:[]};
+  }catch(_){return null;}
+}
+async function jsonbinSave(settings,data){
+  if(!settings.binKey||!settings.binId)return;
+  try{
+    await fetch(`https://api.jsonbin.io/v3/b/${settings.binId}`,{
+      method:"PUT",
+      headers:{"Content-Type":"application/json","X-Master-Key":settings.binKey,"X-Bin-Versioning":"false"},
+      body:JSON.stringify(data),
+    });
+  }catch(_){}
+}
+async function jsonbinCreate(binKey,anthropicKey){
+  const res=await fetch("https://api.jsonbin.io/v3/b",{
+    method:"POST",
+    headers:{"Content-Type":"application/json","X-Master-Key":binKey,"X-Bin-Name":"GP Complaints Manager","X-Bin-Private":"true"},
+    body:JSON.stringify({anthropicKey,complaints:[],repository:[]}),
+  });
+  if(!res.ok){const t=await res.text();throw new Error("JSONbin error: "+t);}
+  const json=await res.json();
+  return json.metadata.id;
+}
+
+// ─── Direct Anthropic API call ────────────────────────────────────────────────
+async function callAnthropic(apiKey,prompt){
+  const res=await fetch("https://api.anthropic.com/v1/messages",{
+    method:"POST",
+    headers:{
+      "Content-Type":"application/json",
+      "x-api-key":apiKey,
+      "anthropic-version":"2023-06-01",
+      "anthropic-dangerous-direct-browser-access":"true",
+    },
+    body:JSON.stringify({model:"claude-sonnet-4-5",max_tokens:1400,messages:[{role:"user",content:prompt}]}),
+  });
+  return res.json();
+}
+
+// ─── Small components ─────────────────────────────────────────────────────────
+function Spinner({size=16}){return(<svg style={{animation:"spin 1s linear infinite",width:size,height:size,display:"inline-block",verticalAlign:"middle"}}fill="none"viewBox="0 0 24 24"><circle style={{opacity:0.25}}cx="12"cy="12"r="10"stroke="currentColor"strokeWidth="4"/><path style={{opacity:0.75}}fill="currentColor"d="M4 12a8 8 0 018-8v8z"/></svg>);}
+function CB({checked,onClick}){return(<div onClick={onClick}style={{width:20,height:20,borderRadius:4,border:checked?"2px solid #059669":"2px solid #d1d5db",background:checked?"#059669":"white",flexShrink:0,display:"flex",alignItems:"center",justifyContent:"center",cursor:"pointer"}}>{checked&&<svg width="10"height="10"viewBox="0 0 24 24"fill="none"stroke="white"strokeWidth="3.5"strokeLinecap="round"strokeLinejoin="round"><path d="M5 13l4 4L19 7"/></svg>}</div>);}
+function PiiInline({text}){const issues=detectPII(text||"");if(!issues.length)return null;return(<div style={{background:"#fef2f2",border:"1px solid #fecaca",borderRadius:8,padding:"8px 12px",marginTop:6,display:"flex",alignItems:"flex-start",gap:8}}><span style={{fontSize:14,flexShrink:0}}>⚠️</span><div style={{fontSize:11,color:"#991b1b"}}><strong>Possible identifiable data:</strong>{" "}{issues.map((i,idx)=><span key={idx}>{i.label}(<code style={{background:"#fee2e2",padding:"0 3px",borderRadius:2}}>{i.match}</code>){idx<issues.length-1?", ":""}</span>)}. Consider replacing with a reference.</div></div>);}
+function PiiModal({issues,onProceed,onEdit}){return(<div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.6)",zIndex:1000,display:"flex",alignItems:"center",justifyContent:"center",padding:20}}><div style={{background:"white",borderRadius:16,maxWidth:480,width:"100%",overflow:"hidden",boxShadow:"0 20px 60px rgba(0,0,0,0.3)"}}><div style={{background:"#7f1d1d",color:"white",padding:"16px 20px"}}><div style={{display:"flex",alignItems:"center",gap:10,marginBottom:4}}><span style={{fontSize:20}}>⚠️</span><span style={{fontWeight:700,fontSize:16}}>Possible Identifiable Data Detected</span></div><p style={{fontSize:12,color:"#fca5a5",margin:0}}>This app should not store patient-identifiable information.</p></div><div style={{padding:20,maxHeight:300,overflowY:"auto"}}><div style={{display:"flex",flexDirection:"column",gap:8}}>{issues.map((issue,i)=>(<div key={i}style={{background:"#fef2f2",border:"1px solid #fecaca",borderRadius:8,padding:"10px 14px",display:"flex",alignItems:"flex-start",gap:10}}><span style={{fontSize:16,flexShrink:0}}>🔍</span><div><div style={{fontSize:12,fontWeight:700,color:"#991b1b"}}>{issue.label}</div><div style={{fontSize:13,color:"#374151",marginTop:2}}>In <em>{issue.field}</em>: <code style={{background:"#fee2e2",padding:"1px 5px",borderRadius:3,fontSize:12}}>{issue.match}</code></div></div></div>))}</div><div style={{background:"#fffbeb",border:"1px solid #fde68a",borderRadius:8,padding:"10px 14px",marginTop:12,fontSize:12,color:"#78350f"}}><strong>UK GDPR reminder:</strong> Use internal references and keep identifiable records in your DSPT-accredited system.</div></div><div style={{padding:"14px 20px",borderTop:"1px solid #f3f4f6",display:"flex",gap:10,justifyContent:"flex-end"}}><button onClick={onEdit}style={{background:"#1e3a5f",color:"white",border:"none",borderRadius:8,padding:"10px 18px",fontWeight:600,fontSize:13,cursor:"pointer"}}>← Go back and edit</button><button onClick={onProceed}style={{background:"#f3f4f6",color:"#6b7280",border:"1px solid #e5e7eb",borderRadius:8,padding:"10px 18px",fontWeight:600,fontSize:13,cursor:"pointer"}}>Save anyway</button></div></div></div>);}
+function IGBanner(){return(<div style={{background:"#1e3a5f",borderLeft:"4px solid #38bdf8",padding:"10px 14px",margin:"0 16px 12px",borderRadius:"0 8px 8px 0",display:"flex",alignItems:"flex-start",gap:10}}><span style={{fontSize:16,flexShrink:0}}>🔒</span><p style={{margin:0,fontSize:11,color:"#bfdbfe",lineHeight:1.5}}><strong style={{color:"white"}}>IG Notice:</strong> Do not enter patient names, contact details, NHS numbers, dates of birth, or postcodes. Use internal reference numbers only.</p></div>);}
+
+// ─── Interview ────────────────────────────────────────────────────────────────
+function QuestionCard({q,answer,onChange}){
+  const yes=answer?.response==="yes",no=answer?.response==="no";
+  if(q.type==="text")return(<div style={{background:"white",borderRadius:12,border:"1px solid #e5e7eb",padding:16}}><div style={{fontWeight:600,fontSize:14,color:"#1f2937",marginBottom:10,lineHeight:1.5}}>{q.text}</div><textarea rows={3}value={answer?.detail||""}onChange={e=>onChange({detail:e.target.value})}placeholder={q.placeholder||"Your answer…"}style={{width:"100%",border:"1px solid #e5e7eb",borderRadius:8,padding:"8px 12px",fontSize:13,outline:"none",resize:"vertical",boxSizing:"border-box",lineHeight:1.5}}/><PiiInline text={answer?.detail||""}/></div>);
+  return(<div style={{background:"white",borderRadius:12,border:"1px solid #e5e7eb",padding:16}}><div style={{fontWeight:600,fontSize:14,color:"#1f2937",marginBottom:12,lineHeight:1.5}}>{q.text}</div><div style={{display:"flex",gap:10,marginBottom:yes&&q.detail?14:0}}>{["yes","no"].map(opt=>(<button key={opt}onClick={()=>onChange({response:opt,detail:opt==="no"?"":answer?.detail||""})}style={{flex:1,padding:"10px 0",border:"2px solid",borderRadius:10,fontWeight:700,fontSize:14,cursor:"pointer",background:(opt==="yes"&&yes)||(opt==="no"&&no)?(opt==="yes"?"#dcfce7":"#fee2e2"):"white",borderColor:(opt==="yes"&&yes)||(opt==="no"&&no)?(opt==="yes"?"#059669":"#ef4444"):"#e5e7eb",color:(opt==="yes"&&yes)||(opt==="no"&&no)?(opt==="yes"?"#065f46":"#991b1b"):"#6b7280"}}>{opt==="yes"?"✓  Yes":"✗  No"}</button>))}</div>{yes&&q.detail&&(<div style={{marginTop:4}}><label style={{display:"block",fontSize:11,fontWeight:600,color:"#6b7280",marginBottom:6}}>{q.detail}</label><textarea rows={3}value={answer?.detail||""}onChange={e=>onChange({...answer,detail:e.target.value})}placeholder={q.detailPlaceholder||"Please provide details…"}style={{width:"100%",border:"1px solid #bfdbfe",borderRadius:8,padding:"8px 12px",fontSize:13,outline:"none",resize:"vertical",boxSizing:"border-box",lineHeight:1.5,background:"#f0f9ff"}}/><PiiInline text={answer?.detail||""}/></div>)}</div>);
+}
+function InterviewPanel({category,onSubmit,onSkip}){
+  const catQs=CATEGORY_QUESTIONS[category]||[],allQs=[...catQs,...UNIVERSAL_QUESTIONS];
+  const [answers,setAnswers]=useState({});
+  const setAnswer=(id,val)=>setAnswers(p=>({...p,[id]:{...p[id],...val}}));
+  const answeredCount=allQs.filter(q=>{const a=answers[q.id];if(!a)return false;return q.type==="text"?!!a.detail?.trim():!!a.response;}).length;
+  function buildSummary(){return allQs.map(q=>{const a=answers[q.id];if(!a)return null;if(q.type==="text")return a.detail?.trim()?q.text+"\n→ "+a.detail.trim():null;if(a.response==="yes")return q.text+"\n→ Yes"+(a.detail?.trim()?"\n   "+a.detail.trim():"");if(a.response==="no")return q.text+"\n→ No";return null;}).filter(Boolean).join("\n\n");}
+  return(<div style={{position:"fixed",inset:0,background:"rgba(15,23,42,0.8)",zIndex:500,display:"flex",flexDirection:"column",overflowY:"auto"}}><div style={{background:"white",minHeight:"100vh",display:"flex",flexDirection:"column"}}><div style={{background:"#1e3a5f",color:"white",padding:"16px 20px",flexShrink:0}}><div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:12}}><div><div style={{fontWeight:700,fontSize:16}}>Investigation Questions</div><div style={{fontSize:11,color:"#93c5fd",marginTop:2}}>Answer what you can — your answers will be woven into the draft</div></div><div style={{textAlign:"right",flexShrink:0}}><div style={{fontSize:10,color:"#93c5fd"}}>Answered</div><div style={{fontWeight:800,fontSize:20}}>{answeredCount}/{allQs.length}</div></div></div><div style={{marginTop:10,background:"#1e40af",borderRadius:4,height:5}}><div style={{width:(answeredCount/allQs.length*100)+"%",height:5,background:"#38bdf8",borderRadius:4,transition:"width 0.3s"}}/></div></div>{catQs.length>0&&(<div style={{padding:"16px 16px 0"}}><div style={{display:"flex",alignItems:"center",gap:8,marginBottom:10}}><div style={{width:3,height:20,background:"#0369a1",borderRadius:2}}/><span style={{fontWeight:700,fontSize:12,color:"#0369a1",textTransform:"uppercase",letterSpacing:0.5}}>{category} — specific questions</span></div><div style={{display:"flex",flexDirection:"column",gap:10}}>{catQs.map(q=><QuestionCard key={q.id}q={q}answer={answers[q.id]}onChange={v=>setAnswer(q.id,v)}/>)}</div></div>)}<div style={{padding:16}}><div style={{display:"flex",alignItems:"center",gap:8,marginBottom:10}}><div style={{width:3,height:20,background:"#7c3aed",borderRadius:2}}/><span style={{fontWeight:700,fontSize:12,color:"#7c3aed",textTransform:"uppercase",letterSpacing:0.5}}>General investigation questions</span></div><div style={{display:"flex",flexDirection:"column",gap:10}}>{UNIVERSAL_QUESTIONS.map(q=><QuestionCard key={q.id}q={q}answer={answers[q.id]}onChange={v=>setAnswer(q.id,v)}/>)}</div></div><div style={{padding:16,borderTop:"1px solid #f3f4f6",background:"white",flexShrink:0,display:"flex",flexDirection:"column",gap:10}}><button onClick={()=>onSubmit(buildSummary())}style={{background:"#1e3a5f",color:"white",border:"none",borderRadius:10,padding:"14px",fontWeight:700,fontSize:15,cursor:"pointer",display:"flex",alignItems:"center",justifyContent:"center",gap:8}}>✉️ Generate Draft Response</button><button onClick={onSkip}style={{background:"none",border:"1px solid #e5e7eb",borderRadius:10,padding:"12px",fontWeight:600,fontSize:13,cursor:"pointer",color:"#6b7280"}}>Skip — generate without additional information</button></div></div></div>);
+}
+function ComplaintTextPanel({value,onChange}){
+  const pii=detectPII(value||""),hasText=!!(value&&value.trim());
+  return(<div style={{background:"white",borderRadius:12,border:"1px solid #e0f2fe",padding:20,display:"flex",flexDirection:"column",gap:10}}><div style={{display:"flex",alignItems:"flex-start",gap:10,marginBottom:4}}><span style={{fontSize:16}}>📄</span><div><div style={{display:"flex",alignItems:"center",gap:8}}><span style={{fontWeight:700,fontSize:14,color:"#0369a1"}}>Complaint Text</span><span style={{fontSize:10,fontWeight:600,padding:"2px 7px",borderRadius:20,background:"#e0f2fe",color:"#0369a1"}}>Optional</span></div><p style={{margin:"4px 0 0",fontSize:12,color:"#6b7280",lineHeight:1.5}}>Paste the complaint letter or message. The AI will address each specific concern raised.</p></div></div><textarea rows={hasText?10:4}value={value||""}onChange={e=>onChange(e.target.value)}placeholder={"Paste the complainant's letter or message here…\n\nYou can redact names before pasting, or the app will flag them."}style={{width:"100%",border:"1px solid #bae6fd",borderRadius:8,padding:"10px 12px",fontSize:13,outline:"none",resize:"vertical",boxSizing:"border-box",lineHeight:1.6,background:"#f0f9ff",fontFamily:"inherit",minHeight:100}}/>{pii.length>0&&(<div style={{background:"#fef2f2",border:"1px solid #fecaca",borderRadius:8,padding:"10px 14px",display:"flex",alignItems:"flex-start",gap:10}}><span style={{fontSize:16,flexShrink:0}}>⚠️</span><div><div style={{fontSize:12,fontWeight:700,color:"#991b1b",marginBottom:4}}>Identifiable data detected</div><div style={{fontSize:11,color:"#7f1d1d",lineHeight:1.6}}>{pii.map((p,i)=><span key={i}>{p.label}: <code style={{background:"#fee2e2",padding:"0 3px",borderRadius:2,fontSize:11}}>{p.match}</code>{i<pii.length-1?", ":""}</span>)}</div><div style={{fontSize:11,color:"#9ca3af",marginTop:6}}>The AI will not include these in the response, but they will be stored. Consider redacting before saving.</div></div></div>)}{hasText&&pii.length===0&&<div style={{background:"#ecfdf5",border:"1px solid #a7f3d0",borderRadius:8,padding:"8px 12px",display:"flex",alignItems:"center",gap:8,fontSize:12,color:"#065f46"}}><span>✓</span> No identifiable data detected.</div>}{hasText&&<div style={{background:"#eff6ff",border:"1px solid #bfdbfe",borderRadius:8,padding:"8px 12px",fontSize:12,color:"#1e40af",display:"flex",alignItems:"center",gap:8}}><span>✨</span> The AI will address each specific concern from this text.</div>}</div>);
+}
+
+// ─── Setup Modal ──────────────────────────────────────────────────────────────
+// The Anthropic API key is stored ONCE by the practice manager inside JSONbin.
+// Staff who join with a sharing code get it automatically — no key needed.
+function SetupModal({onComplete}){
+  const [step,setStep]=useState("welcome");
+  const [anthropicKey,setAnthropicKey]=useState("");
+  const [binKey,setBinKey]=useState("");
+  const [shareCode,setShareCode]=useState("");
+  const [generatedCode,setGeneratedCode]=useState("");
+  const [error,setError]=useState("");
+  const [busy,setBusy]=useState(false);
+  const [copied,setCopied]=useState(false);
+
+  async function handleCreateNew(){
+    if(!anthropicKey.startsWith("sk-")){setError("Please enter a valid Anthropic API key (starts with sk-).");return;}
+    if(!binKey.startsWith("$")){setError("Please enter a valid JSONbin Master Key (starts with $2b$).");return;}
+    setBusy(true);setError("");
+    try{
+      // Store the Anthropic key inside JSONbin — all users get it from there
+      const binId=await jsonbinCreate(binKey,anthropicKey);
+      const code=btoa(binKey+"|"+binId);
+      saveSettingsToStorage({binKey,binId});
+      setGeneratedCode(code);
+      setStep("created");
+    }catch(e){setError(e.message||"Could not create storage. Check your JSONbin API key.");}
+    setBusy(false);
+  }
+
+  function handleJoin(){
+    setError("");
+    try{
+      const decoded=atob(shareCode.trim());
+      const idx=decoded.indexOf("|");
+      if(idx<0)throw new Error("Invalid code");
+      const bk=decoded.slice(0,idx),bi=decoded.slice(idx+1);
+      if(!bk||!bi)throw new Error("Invalid code");
+      saveSettingsToStorage({binKey:bk,binId:bi});
+      onComplete();
+    }catch(_){setError("That sharing code doesn't look right. Ask your practice manager to share it again.");}
+  }
+
+  function copyCode(){
+    navigator.clipboard.writeText(generatedCode).then(()=>{setCopied(true);setTimeout(()=>setCopied(false),2000);});
+  }
+
+  const box={background:"white",borderRadius:16,maxWidth:480,width:"100%",overflow:"hidden",boxShadow:"0 20px 60px rgba(0,0,0,0.3)",margin:"20px auto"};
+  const hdr={background:"#1e3a5f",color:"white",padding:"20px 24px"};
+  const body={padding:"20px 24px",display:"flex",flexDirection:"column",gap:16};
+  const inp={width:"100%",border:"1px solid #e5e7eb",borderRadius:8,padding:"10px 12px",fontSize:14,outline:"none",boxSizing:"border-box"};
+  const btn=(bg,col)=>({background:bg,color:col,border:"none",borderRadius:8,padding:"12px",fontWeight:600,fontSize:14,cursor:"pointer",width:"100%"});
+
+  return(<div style={{position:"fixed",inset:0,background:"rgba(15,23,42,0.9)",zIndex:2000,overflowY:"auto",display:"flex",alignItems:"flex-start",justifyContent:"center",padding:20}}>
+
+    {/* WELCOME — choose path */}
+    {step==="welcome"&&<div style={box}><div style={hdr}><div style={{fontSize:28,marginBottom:8}}>🏥</div><div style={{fontWeight:700,fontSize:20}}>GP Practice Complaints Manager</div><div style={{fontSize:13,color:"#93c5fd",marginTop:4}}>Quick setup to get started</div></div><div style={body}>
+      <button onClick={()=>setStep("new")} style={{background:"#eff6ff",border:"2px solid #bfdbfe",borderRadius:12,padding:"16px",cursor:"pointer",textAlign:"left"}}>
+        <div style={{fontWeight:700,fontSize:14,color:"#1e40af"}}>🆕 I'm the practice manager setting this up</div>
+        <div style={{fontSize:12,color:"#6b7280",marginTop:4}}>First time setup — takes about 3 minutes. You'll get a code to share with all staff.</div>
+      </button>
+      <button onClick={()=>setStep("join")} style={{background:"#f5f3ff",border:"2px solid #ddd6fe",borderRadius:12,padding:"16px",cursor:"pointer",textAlign:"left"}}>
+        <div style={{fontWeight:700,fontSize:14,color:"#5b21b6"}}>🔗 I have a sharing code</div>
+        <div style={{fontSize:12,color:"#6b7280",marginTop:4}}>My practice manager set this up — I just need to paste the code. No API keys needed.</div>
+      </button>
+    </div></div>}
+
+    {/* FIRST-TIME SETUP — both keys on one screen */}
+    {step==="new"&&<div style={box}><div style={hdr}><div style={{fontWeight:700,fontSize:18}}>Practice Manager Setup</div><div style={{fontSize:12,color:"#93c5fd",marginTop:4}}>Enter once — all staff share the same AI key automatically</div></div><div style={body}>
+
+      <div style={{background:"#f0f9ff",border:"1px solid #bae6fd",borderRadius:10,padding:"14px 16px",fontSize:13,color:"#0369a1",lineHeight:1.6}}>
+        <strong>Step 1 — Anthropic API key</strong><br/>
+        Go to <strong>console.anthropic.com</strong> → API Keys → Create Key.<br/>
+        Add a payment method (pay-per-use, a few pence per response).
+      </div>
+      <div>
+        <label style={{display:"block",fontSize:11,fontWeight:600,color:"#6b7280",textTransform:"uppercase",letterSpacing:0.5,marginBottom:6}}>Anthropic API Key</label>
+        <input type="password" value={anthropicKey} onChange={e=>setAnthropicKey(e.target.value)} placeholder="sk-ant-api03-…" style={{...inp,fontFamily:"monospace"}}/>
+        <p style={{margin:"6px 0 0",fontSize:11,color:"#9ca3af"}}>This key is stored securely in your shared storage bin — staff do not need their own key.</p>
+      </div>
+
+      <div style={{background:"#f0f9ff",border:"1px solid #bae6fd",borderRadius:10,padding:"14px 16px",fontSize:13,color:"#0369a1",lineHeight:1.6}}>
+        <strong>Step 2 — JSONbin key</strong> (free shared storage)<br/>
+        Go to <strong>jsonbin.io</strong> → sign up → click your name → API Keys → copy <strong>Master Key</strong>.
+      </div>
+      <div>
+        <label style={{display:"block",fontSize:11,fontWeight:600,color:"#6b7280",textTransform:"uppercase",letterSpacing:0.5,marginBottom:6}}>JSONbin Master Key</label>
+        <input type="password" value={binKey} onChange={e=>setBinKey(e.target.value)} placeholder="$2b$10$…" style={{...inp,fontFamily:"monospace"}}/>
+      </div>
+
+      {error&&<div style={{background:"#fef2f2",border:"1px solid #fecaca",borderRadius:8,padding:"10px 14px",fontSize:13,color:"#991b1b"}}>{error}</div>}
+      <button onClick={handleCreateNew} disabled={busy} style={btn(busy?"#e5e7eb":"#1e3a5f",busy?"#9ca3af":"white")}>
+        {busy?<><Spinner size={14}/> Creating shared storage…</>:"Create & Get Sharing Code →"}
+      </button>
+      <button onClick={()=>setStep("welcome")} style={{background:"none",border:"none",color:"#9ca3af",fontSize:12,cursor:"pointer"}}>← Back</button>
+    </div></div>}
+
+    {/* CREATED */}
+    {step==="created"&&<div style={box}><div style={{background:"#065f46",color:"white",padding:"20px 24px"}}><div style={{fontSize:28,marginBottom:8}}>✅</div><div style={{fontWeight:700,fontSize:18}}>All set!</div><div style={{fontSize:12,color:"#a7f3d0",marginTop:4}}>Share the code below with all practice staff</div></div><div style={body}>
+      <div style={{background:"#f0f9ff",border:"1px solid #bae6fd",borderRadius:10,padding:"14px 16px",fontSize:13,color:"#0369a1",lineHeight:1.6}}>
+        Each colleague just needs to:<br/>
+        1. Open the app URL<br/>
+        2. Choose <strong>"I have a sharing code"</strong><br/>
+        3. Paste this code — that's it. No API keys needed.
+      </div>
+      <div>
+        <label style={{display:"block",fontSize:11,fontWeight:600,color:"#6b7280",textTransform:"uppercase",letterSpacing:0.5,marginBottom:6}}>Sharing Code</label>
+        <div style={{display:"flex",gap:8}}>
+          <input readOnly value={generatedCode} style={{...inp,fontFamily:"monospace",fontSize:12,background:"#f8fafc"}}/>
+          <button onClick={copyCode} style={{background:copied?"#059669":"#1e3a5f",color:"white",border:"none",borderRadius:8,padding:"10px 14px",fontWeight:600,fontSize:12,cursor:"pointer",flexShrink:0,whiteSpace:"nowrap"}}>{copied?"Copied ✓":"Copy"}</button>
+        </div>
+        <p style={{margin:"6px 0 0",fontSize:11,color:"#9ca3af"}}>Save this somewhere safe — you'll need it if you ever set up a new device.</p>
+      </div>
+      <button onClick={onComplete} style={btn("#1e3a5f","white")}>Open the App →</button>
+    </div></div>}
+
+    {/* JOIN — just paste the code */}
+    {step==="join"&&<div style={box}><div style={hdr}><div style={{fontWeight:700,fontSize:18}}>Enter Sharing Code</div><div style={{fontSize:12,color:"#93c5fd",marginTop:4}}>Get this from your practice manager — no API keys needed</div></div><div style={body}>
+      <div style={{background:"#ecfdf5",border:"1px solid #a7f3d0",borderRadius:10,padding:"12px 14px",fontSize:13,color:"#065f46"}}>
+        ✓ Your practice manager has already set everything up. Just paste the code and you're in.
+      </div>
+      <div>
+        <label style={{display:"block",fontSize:11,fontWeight:600,color:"#6b7280",textTransform:"uppercase",letterSpacing:0.5,marginBottom:6}}>Sharing Code</label>
+        <input type="text" value={shareCode} onChange={e=>setShareCode(e.target.value)} placeholder="Paste the sharing code here…" style={{...inp,fontFamily:"monospace",fontSize:12}}/>
+      </div>
+      {error&&<div style={{background:"#fef2f2",border:"1px solid #fecaca",borderRadius:8,padding:"10px 14px",fontSize:13,color:"#991b1b"}}>{error}</div>}
+      <button onClick={handleJoin} disabled={!shareCode.trim()} style={btn(shareCode.trim()?"#1e3a5f":"#e5e7eb",shareCode.trim()?"white":"#9ca3af")}>Connect →</button>
+      <button onClick={()=>setStep("welcome")} style={{background:"none",border:"none",color:"#9ca3af",fontSize:12,cursor:"pointer"}}>← Back</button>
+    </div></div>}
+
+  </div>);
+}
+
+// ─── Main App ─────────────────────────────────────────────────────────────────
+function App(){
+  const [settings,setSettings]=useState(getSettings);
+  const [setupDone,setSetupDone]=useState(()=>!!getSettings().binId);
+  const [complaints,setComplaints]=useState([]);
+  const [repo,setRepo]=useState([]);
+  const [anthropicKey,setAnthropicKey]=useState(""); // loaded from JSONbin, shared by all staff
+  const [loading,setLoading]=useState(true);
+  const [syncing,setSyncing]=useState(false);
+  const [syncError,setSyncError]=useState(false);
+  const [lastRefresh,setLastRefresh]=useState(null);
+  const [screen,setScreen]=useState("dashboard");
+  const [selectedId,setSelectedId]=useState(null);
+  const [tab,setTab]=useState("details");
+  const [generating,setGenerating]=useState(false);
+  const [showInterview,setShowInterview]=useState(false);
+  const [saveMsg,setSaveMsg]=useState("");
+  const [repoMsg,setRepoMsg]=useState("");
+  const [deleteId,setDeleteId]=useState(null);
+  const [statusFilter,setStatusFilter]=useState("All");
+  const [piiModal,setPiiModal]=useState(null);
+  const [showSettings,setShowSettings]=useState(false);
+
+  const blankNc=()=>({ref:"",dateReceived:"",dateAcknowledged:"",category:"Communication failure",staffInvolved:"",summary:"",complaintText:"",status:"New",escalationStatus:"None",outcomeNotes:""});
+  const blankNr=()=>({label:"",category:"Communication failure",summary:"",finalResponse:""});
+  const [newC,setNewC]=useState(blankNc());
+  const [newR,setNewR]=useState(blankNr());
+
+  const refreshData=useCallback(async()=>{
+    const s=getSettings();
+    if(!s.binId){setLoading(false);return;}
+    try{
+      const data=await jsonbinLoad(s);
+      if(data){
+        setComplaints(data.complaints||[]);
+        setRepo(data.repository||[]);
+        if(data.anthropicKey)setAnthropicKey(data.anthropicKey); // shared key for all staff
+        setLastRefresh(new Date());setSyncError(false);
+      }else setSyncError(true);
+    }catch(_){setSyncError(true);}
+    setLoading(false);
+  },[]);
+
+  useEffect(()=>{if(setupDone){const t=setTimeout(()=>setLoading(false),7000);refreshData().finally(()=>clearTimeout(t));return()=>clearTimeout(t);}else{setLoading(false);}},
+  // eslint-disable-next-line
+  [setupDone]);
+
+  useEffect(()=>{const iv=setInterval(()=>{if(getSettings().binId)refreshData();},30000);return()=>clearInterval(iv);},[refreshData]);
+
+  const sel=complaints.find(c=>c.id===selectedId);
+
+  async function persistAll(c,r){
+    const s=getSettings();
+    if(!s.binId)return;
+    setSyncing(true);
+    await jsonbinSave(s,{anthropicKey,complaints:c,repository:r});
+    setSyncing(false);
+  }
+  async function persistC(u){setComplaints(u);await persistAll(u,repo);}
+  async function persistR(u){setRepo(u);await persistAll(complaints,u);}
+  async function updateC(id,patch){const u=complaints.map(c=>c.id===id?{...c,...patch}:c);await persistC(u);}
+
+  function openDetail(id){setSelectedId(id);setTab("details");setScreen("detail");}
+  function guardedSave(fields,onProceed){const issues=checkFields(fields);if(issues.length>0)setPiiModal({issues,onProceed:()=>{setPiiModal(null);onProceed();}});else onProceed();}
+
+  function attemptLogComplaint(){
+    guardedSave([{label:"Reference",value:newC.ref},{label:"Staff Involved",value:newC.staffInvolved},{label:"Summary",value:newC.summary},{label:"Complaint Text",value:newC.complaintText}],
+      async()=>{const id=Date.now(),ref=newC.ref||"COMP-"+String(complaints.length+1).padStart(3,"0");await persistC([...complaints,{...newC,id,ref,compliance:blankComp(),draftResponse:""}]);setNewC(blankNc());setScreen("dashboard");});
+  }
+  function attemptSaveToRepo(){
+    if(!sel?.draftResponse)return;
+    guardedSave([{label:"Draft Response",value:sel.draftResponse}],
+      async()=>{const entry={id:Date.now(),addedAt:new Date().toISOString().slice(0,10),category:sel.category,label:sel.ref,summary:sel.summary,finalResponse:sel.draftResponse,source:"tracker"};await persistR([entry,...repo]);setSaveMsg("Saved to shared repository");setTimeout(()=>setSaveMsg(""),3000);});
+  }
+  function attemptAddManual(){
+    guardedSave([{label:"Label",value:newR.label},{label:"Summary",value:newR.summary},{label:"Response",value:newR.finalResponse}],
+      async()=>{const entry={id:Date.now(),addedAt:new Date().toISOString().slice(0,10),category:newR.category,label:newR.label||"Manual entry",summary:newR.summary,finalResponse:newR.finalResponse,source:"manual"};await persistR([entry,...repo]);setNewR(blankNr());setRepoMsg("Saved");setTimeout(()=>setRepoMsg(""),3000);setScreen("repository");});
+  }
+  async function deleteRepoEntry(id){await persistR(repo.filter(r=>r.id!==id));setDeleteId(null);}
+
+  async function generateDraft(interviewSummary){
+    if(!sel)return;
+    if(!anthropicKey){alert("No Anthropic API key found. The practice manager should check the key is saved correctly in Settings (⚙️).");return;}
+    setGenerating(true);setShowInterview(false);
+    const sameCat=repo.filter(r=>r.category===sel.category&&r.finalResponse);
+    const other=repo.filter(r=>r.category!==sel.category&&r.finalResponse);
+    const examples=[...sameCat,...other].slice(0,3);
+    const exBlock=examples.length?"\n\nHere are "+examples.length+" approved response(s) from this practice. Match their tone and style:\n\n"+examples.map((ex,i)=>"--- EXAMPLE "+(i+1)+" ---\nCategory: "+ex.category+"\nSummary: "+ex.summary+"\n\nApproved response:\n"+ex.finalResponse).join("\n\n")+"\n\n--- END EXAMPLES ---":"";
+    const complaintBlock=sel.complaintText?.trim()?"\n\nFULL COMPLAINT TEXT:\n\"\"\"\n"+sel.complaintText+"\n\"\"\"":"";
+    const interviewBlock=interviewSummary?.trim()?"\n\nINVESTIGATION FINDINGS:\n\"\"\"\n"+interviewSummary+"\n\"\"\"":"";
+    const prompt="You are a GP Practice Manager drafting a formal complaint response letter."+exBlock+"\n\nWrite a response that is empathetic, compassionate, professional and in plain English. Comply with NHS England, CQC, and PHSO guidelines.\n\nIMPORTANT: Do not include patient names, contact details, dates of birth, or NHS numbers.\n\nThe letter must:\n- Sincerely acknowledge the specific concerns raised\n- Include an apology where appropriate (without admitting clinical liability)\n- Directly address each concern, incorporating the investigation findings\n- State actions to prevent recurrence\n- Remind the complainant of their right to escalate to the PHSO\n- Close warmly and professionally\n\nComplaint reference: "+sel.ref+"\nCategory: "+sel.category+"\nSummary: "+sel.summary+"\nStaff involved: "+(sel.staffInvolved||"Not specified")+"\nOutcome notes: "+(sel.outcomeNotes||"Investigation ongoing.")+complaintBlock+interviewBlock+"\n\nWrite the full letter only.";
+    try{
+      const data=await callAnthropic(anthropicKey,prompt);
+      if(data.error)await updateC(sel.id,{draftResponse:"Error: "+data.error.message});
+      else await updateC(sel.id,{draftResponse:(data.content||[]).map(b=>b.text||"").join("")});
+    }catch(e){await updateC(sel.id,{draftResponse:"Error: "+e.message});}
+    setGenerating(false);
+  }
+
+  if(!setupDone)return <SetupModal onComplete={()=>{setSettings(getSettings());setSetupDone(true);}}/>;
+
+  const filteredComplaints=complaints.filter(c=>statusFilter==="All"||c.status===statusFilter);
+  const s=getSettings();
+  const hasStorage=!!s.binId;
+
+  const SyncStatus=()=>(<div style={{fontSize:10,color:"#93c5fd",display:"flex",alignItems:"center",gap:4}}>
+    {syncing?<><Spinner size={10}/> Saving…</>:syncError?<span style={{color:"#fca5a5"}}>⚠ Sync error</span>:hasStorage?lastRefresh?<span>🌐 Shared · {lastRefresh.toLocaleTimeString([],{hour:"2-digit",minute:"2-digit"})}</span>:<span>🌐 Shared</span>:<span style={{color:"#fde68a"}}>⚠ No shared storage</span>}
+  </div>);
+
+  const NavBar=({active})=>(<div style={{display:"flex",background:"#1e3a5f",borderTop:"1px solid #1e40af",flexShrink:0}}>
+    {[["dashboard","📋","Complaints"],["repository","🗄️","Repository"]].map(([v,icon,label])=>(<button key={v}onClick={()=>setScreen(v)}style={{flex:1,padding:"10px 0",border:"none",background:"transparent",cursor:"pointer",color:v===active?"white":"#93c5fd",fontSize:11,fontWeight:600,display:"flex",flexDirection:"column",alignItems:"center",gap:2,borderTop:v===active?"2px solid #38bdf8":"2px solid transparent"}}><span style={{fontSize:18}}>{icon}</span>{label}</button>))}
+  </div>);
+
+  // LOADING
+  if(loading)return(<div style={{minHeight:"100vh",background:"#f8fafc",display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",gap:20,padding:32}}><div style={{fontSize:52}}>🏥</div><div style={{fontWeight:700,fontSize:18,color:"#1e3a5f"}}>GP Practice Complaints Manager</div><div style={{fontSize:13,color:"#9ca3af",display:"flex",alignItems:"center",gap:8}}><Spinner/> Loading shared data…</div></div>);
+
+  // DASHBOARD
+  if(screen==="dashboard")return(<div style={{minHeight:"100vh",background:"#f8fafc",display:"flex",flexDirection:"column"}}>
+    {piiModal&&<PiiModal issues={piiModal.issues}onProceed={piiModal.onProceed}onEdit={()=>setPiiModal(null)}/>}
+    <div style={{background:"#1e3a5f",color:"white",padding:"16px 20px",display:"flex",justifyContent:"space-between",alignItems:"center",gap:8}}>
+      <div><div style={{fontWeight:700,fontSize:16}}>GP Practice Complaints Manager</div><SyncStatus/></div>
+      <div style={{display:"flex",alignItems:"center",gap:8}}>
+        <button onClick={refreshData}title="Refresh"style={{background:"none",border:"1px solid #3b5a8a",color:"#93c5fd",borderRadius:8,padding:"6px 10px",fontSize:11,cursor:"pointer"}}>↻</button>
+        <button onClick={()=>setShowSettings(true)}title="Settings"style={{background:"none",border:"1px solid #3b5a8a",color:"#93c5fd",borderRadius:8,padding:"6px 10px",fontSize:11,cursor:"pointer"}}>⚙️</button>
+        <button onClick={()=>setScreen("new")}style={{background:"#0ea5e9",color:"white",border:"none",borderRadius:8,padding:"8px 14px",fontWeight:600,fontSize:12,cursor:"pointer"}}>+ Log Complaint</button>
+      </div>
+    </div>
+    {!hasStorage&&<div style={{background:"#fffbeb",borderBottom:"1px solid #fde68a",padding:"10px 16px",fontSize:12,color:"#92400e",display:"flex",gap:8,alignItems:"center"}}><span>⚠️</span><span>No shared storage configured. Data is only saved on this device. <button onClick={()=>setShowSettings(true)}style={{background:"none",border:"none",color:"#0369a1",cursor:"pointer",fontWeight:600,fontSize:12,padding:0,textDecoration:"underline"}}>Set up sharing</button></span></div>}
+    {syncError&&<div style={{background:"#fef2f2",borderBottom:"1px solid #fecaca",padding:"10px 16px",fontSize:12,color:"#991b1b",display:"flex",gap:8,alignItems:"center"}}><span>⚠️</span><span>Could not reach shared storage. <button onClick={refreshData}style={{background:"none",border:"none",color:"#0369a1",cursor:"pointer",fontWeight:600,fontSize:12,padding:0,textDecoration:"underline"}}>Retry</button></span></div>}
+    {showSettings&&<div style={{position:"fixed",inset:0,background:"rgba(0,0,0,0.6)",zIndex:500,display:"flex",alignItems:"center",justifyContent:"center",padding:20}}><div style={{background:"white",borderRadius:16,maxWidth:440,width:"100%",overflow:"hidden",boxShadow:"0 20px 60px rgba(0,0,0,0.3)"}}><div style={{background:"#1e3a5f",color:"white",padding:"16px 20px",display:"flex",justifyContent:"space-between",alignItems:"center"}}><span style={{fontWeight:700,fontSize:16}}>⚙️ Settings</span><button onClick={()=>setShowSettings(false)}style={{background:"none",border:"none",color:"#93c5fd",cursor:"pointer",fontSize:20}}>✕</button></div><div style={{padding:20,display:"flex",flexDirection:"column",gap:14}}>
+      <div style={{background:"#fffbeb",border:"1px solid #fde68a",borderRadius:8,padding:"10px 14px",fontSize:12,color:"#92400e"}}>⚙️ Changes here affect <strong>all staff</strong> — these settings are shared via JSONbin.</div>
+      <div>
+        <label style={{display:"block",fontSize:11,fontWeight:600,color:"#6b7280",textTransform:"uppercase",letterSpacing:0.5,marginBottom:6}}>Anthropic API Key (shared by all staff)</label>
+        <input type="password"defaultValue={anthropicKey}id="settings-ak"placeholder="sk-ant-api03-…"style={{width:"100%",border:"1px solid #e5e7eb",borderRadius:8,padding:"8px 12px",fontSize:13,outline:"none",boxSizing:"border-box",fontFamily:"monospace"}}/>
+        <p style={{margin:"4px 0 0",fontSize:11,color:"#9ca3af"}}>Updating this saves it to JSONbin — all staff pick up the new key automatically.</p>
+      </div>
+      <div style={{background:"#f8fafc",border:"1px solid #e5e7eb",borderRadius:8,padding:"12px 14px",fontSize:12,color:"#6b7280"}}>{hasStorage?<><div style={{fontWeight:600,color:"#374151",marginBottom:4}}>🌐 Shared Storage Active</div><div style={{fontSize:11}}>Storage ID: <code style={{fontSize:10}}>{s.binId}</code></div></>:<div>No shared storage connected.</div>}</div>
+      <div style={{display:"flex",gap:10}}>
+        <button onClick={async()=>{const newKey=document.getElementById("settings-ak").value;if(newKey&&newKey!==anthropicKey){setAnthropicKey(newKey);await jsonbinSave(getSettings(),{anthropicKey:newKey,complaints,repository:repo});}setShowSettings(false);}}style={{flex:1,background:"#1e3a5f",color:"white",border:"none",borderRadius:8,padding:10,fontWeight:600,fontSize:13,cursor:"pointer"}}>Save Changes</button>
+        <button onClick={()=>setShowSettings(false)}style={{flex:1,background:"#f3f4f6",color:"#6b7280",border:"1px solid #e5e7eb",borderRadius:8,padding:10,fontWeight:600,fontSize:13,cursor:"pointer"}}>Cancel</button>
+      </div>
+    </div></div></div>}
+    <div style={{display:"grid",gridTemplateColumns:"repeat(4,1fr)",gap:8,padding:"12px 16px"}}>
+      {[{label:"Total",value:complaints.length,color:"#1e40af",bg:"#eff6ff"},{label:"Open",value:complaints.filter(c=>c.status!=="Resolved").length,color:"#ea580c",bg:"#fff7ed"},{label:"Escalated",value:complaints.filter(c=>c.status==="Escalated").length,color:"#dc2626",bg:"#fef2f2"},{label:"Resolved",value:complaints.filter(c=>c.status==="Resolved").length,color:"#059669",bg:"#ecfdf5"}].map(st=>(<div key={st.label}style={{background:st.bg,borderRadius:12,padding:"10px 4px",textAlign:"center"}}><div style={{fontSize:24,fontWeight:800,color:st.color}}>{st.value}</div><div style={{fontSize:10,color:"#6b7280",fontWeight:600,textTransform:"uppercase",letterSpacing:0.5}}>{st.label}</div></div>))}
+    </div>
+    <div style={{padding:"0 16px 10px",display:"flex",gap:6,flexWrap:"wrap"}}>
+      {["All",...STATUSES].map(st=><button key={st}onClick={()=>setStatusFilter(st)}style={{padding:"3px 10px",borderRadius:20,fontSize:11,fontWeight:500,cursor:"pointer",border:"1px solid",background:statusFilter===st?"#1e3a5f":"white",color:statusFilter===st?"white":"#6b7280",borderColor:statusFilter===st?"#1e3a5f":"#e5e7eb"}}>{st}</button>)}
+    </div>
+    <div style={{flex:1,overflowY:"auto",padding:"0 16px 12px",display:"flex",flexDirection:"column",gap:8}}>
+      {complaints.length===0&&<div style={{textAlign:"center",padding:"60px 20px",color:"#9ca3af"}}><div style={{fontSize:40,marginBottom:12}}>📋</div><div style={{fontWeight:600,color:"#374151",fontSize:15,marginBottom:6}}>No complaints logged yet</div><div style={{fontSize:13}}>Tap <strong>+ Log Complaint</strong> to get started.</div></div>}
+      {filteredComplaints.map(c=>{
+        const pct=Object.values(c.compliance).filter(Boolean).length/Object.values(c.compliance).length;
+        const days=Math.round((new Date(new Date().toISOString().slice(0,10))-new Date(c.dateReceived))/86400000);
+        const as=!c.dateAcknowledged?"pending":Math.round((new Date(c.dateAcknowledged)-new Date(c.dateReceived))/86400000)<=3?"ok":"late";
+        const sc=STATUS_COLORS[c.status]||{bg:"#f3f4f6",color:"#374151"};
+        return(<div key={c.id}onClick={()=>openDetail(c.id)}style={{background:"white",borderRadius:12,border:"1px solid #f3f4f6",padding:16,cursor:"pointer",boxShadow:"0 1px 3px rgba(0,0,0,0.05)"}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:6}}><div style={{display:"flex",alignItems:"center",gap:8}}><span style={{fontFamily:"monospace",color:"#0369a1",fontWeight:700,fontSize:13}}>{c.ref}</span>{c.complaintText&&<span style={{fontSize:10,fontWeight:600,padding:"2px 6px",borderRadius:20,background:"#e0f2fe",color:"#0369a1"}}>📄</span>}</div><span style={{fontSize:10,fontWeight:600,padding:"2px 8px",borderRadius:20,background:sc.bg,color:sc.color}}>{c.status}</span></div>
+          <div style={{fontSize:12,color:"#6b7280",marginBottom:10,lineHeight:1.5,display:"-webkit-box",WebkitLineClamp:2,WebkitBoxOrient:"vertical",overflow:"hidden"}}>{c.summary}</div>
+          <div style={{display:"flex",alignItems:"center",gap:8,fontSize:11,color:"#9ca3af",flexWrap:"wrap"}}>
+            <span style={{fontWeight:600,color:days>90?"#ef4444":days>30?"#f97316":"#6b7280"}}>{days}d open</span><span>·</span>
+            {as==="pending"&&<span style={{color:"#ef4444",fontWeight:500}}>⚠ Not acknowledged</span>}
+            {as==="ok"&&<span style={{color:"#059669",fontWeight:500}}>✓ Ack on time</span>}
+            {as==="late"&&<span style={{color:"#f97316",fontWeight:500}}>⚠ Ack late</span>}
+            <span>·</span><span>{c.category}</span>
+            <div style={{marginLeft:"auto",display:"flex",alignItems:"center",gap:4}}><div style={{width:40,height:4,background:"#f3f4f6",borderRadius:2}}><div style={{width:(pct*100)+"%",height:4,background:"#2563eb",borderRadius:2}}/></div><span style={{fontSize:10,color:"#d1d5db"}}>{Math.round(pct*10)}/10</span></div>
+          </div>
+        </div>);
+      })}
+    </div>
+    <NavBar active="dashboard"/>
+  </div>);
+
+  // NEW COMPLAINT
+  if(screen==="new"){const canSave=newC.dateReceived&&newC.summary;return(<div style={{minHeight:"100vh",background:"#f8fafc",display:"flex",flexDirection:"column"}}>
+    {piiModal&&<PiiModal issues={piiModal.issues}onProceed={piiModal.onProceed}onEdit={()=>setPiiModal(null)}/>}
+    <div style={{background:"#1e3a5f",color:"white",padding:"16px 20px",display:"flex",alignItems:"center",gap:12}}>
+      <button onClick={()=>setScreen("dashboard")}style={{background:"none",border:"none",color:"#93c5fd",cursor:"pointer",fontSize:14}}>← Back</button>
+      <span style={{fontWeight:700,fontSize:16}}>Log New Complaint</span>
+      {syncing&&<span style={{fontSize:11,color:"#93c5fd",display:"flex",alignItems:"center",gap:4}}><Spinner size={12}/> Saving…</span>}
+    </div>
+    <div style={{flex:1,overflowY:"auto",padding:16}}><IGBanner/>
+      <div style={{maxWidth:560,margin:"0 auto",display:"flex",flexDirection:"column",gap:14}}>
+        <div style={{background:"white",borderRadius:12,border:"1px solid #f3f4f6",padding:20,display:"flex",flexDirection:"column",gap:16}}>
+          <div><label style={{display:"block",fontSize:11,fontWeight:600,color:"#9ca3af",textTransform:"uppercase",letterSpacing:0.5,marginBottom:4}}>Internal Reference</label><input type="text"value={newC.ref}onChange={e=>setNewC(p=>({...p,ref:e.target.value}))}placeholder="Leave blank to auto-generate"style={{width:"100%",border:"1px solid #e5e7eb",borderRadius:8,padding:"8px 12px",fontSize:14,outline:"none",boxSizing:"border-box"}}/><p style={{margin:"4px 0 0",fontSize:11,color:"#9ca3af"}}>Do not use the complainant's name.</p></div>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:12}}>{[{label:"Date Received *",key:"dateReceived",type:"date"},{label:"Date Acknowledged",key:"dateAcknowledged",type:"date"}].map(f=>(<div key={f.key}><label style={{display:"block",fontSize:11,fontWeight:600,color:"#9ca3af",textTransform:"uppercase",letterSpacing:0.5,marginBottom:4}}>{f.label}</label><input type={f.type}value={newC[f.key]}onChange={e=>setNewC(p=>({...p,[f.key]:e.target.value}))}style={{width:"100%",border:"1px solid #e5e7eb",borderRadius:8,padding:"8px 12px",fontSize:14,outline:"none",boxSizing:"border-box"}}/></div>))}</div>
+          <div><label style={{display:"block",fontSize:11,fontWeight:600,color:"#9ca3af",textTransform:"uppercase",letterSpacing:0.5,marginBottom:4}}>Staff Member(s) Involved</label><input type="text"value={newC.staffInvolved}onChange={e=>setNewC(p=>({...p,staffInvolved:e.target.value}))}placeholder="e.g. Dr. Smith, Reception team"style={{width:"100%",border:"1px solid #e5e7eb",borderRadius:8,padding:"8px 12px",fontSize:14,outline:"none",boxSizing:"border-box"}}/><PiiInline text={newC.staffInvolved}/></div>
+          {[{label:"Category *",key:"category",opts:CATEGORIES},{label:"Status",key:"status",opts:STATUSES}].map(f=>(<div key={f.key}><label style={{display:"block",fontSize:11,fontWeight:600,color:"#9ca3af",textTransform:"uppercase",letterSpacing:0.5,marginBottom:4}}>{f.label}</label><select value={newC[f.key]}onChange={e=>setNewC(p=>({...p,[f.key]:e.target.value}))}style={{width:"100%",border:"1px solid #e5e7eb",borderRadius:8,padding:"8px 12px",fontSize:14,outline:"none",background:"white"}}>{f.opts.map(o=><option key={o}>{o}</option>)}</select></div>))}
+          <div><label style={{display:"block",fontSize:11,fontWeight:600,color:"#9ca3af",textTransform:"uppercase",letterSpacing:0.5,marginBottom:4}}>Brief Summary *</label><textarea rows={3}value={newC.summary}onChange={e=>setNewC(p=>({...p,summary:e.target.value}))}placeholder="One or two sentences — no patient names or contact details."style={{width:"100%",border:"1px solid #e5e7eb",borderRadius:8,padding:"8px 12px",fontSize:14,outline:"none",resize:"none",boxSizing:"border-box"}}/><PiiInline text={newC.summary}/></div>
+        </div>
+        <ComplaintTextPanel value={newC.complaintText}onChange={v=>setNewC(p=>({...p,complaintText:v}))}/>
+        <button onClick={attemptLogComplaint}disabled={!canSave}style={{background:canSave?"#1e3a5f":"#e5e7eb",color:canSave?"white":"#9ca3af",border:"none",borderRadius:8,padding:12,fontWeight:600,fontSize:14,cursor:canSave?"pointer":"not-allowed"}}>Log Complaint</button>
+      </div>
+    </div>
+  </div>);}
+
+  // DETAIL
+  if(screen==="detail"&&sel){
+    const pct=Object.values(sel.compliance).filter(Boolean).length/Object.values(sel.compliance).length;
+    const done=Math.round(pct*10);
+    const repoCount=repo.filter(r=>r.category===sel.category).length;
+    const as=!sel.dateAcknowledged?"pending":Math.round((new Date(sel.dateAcknowledged)-new Date(sel.dateReceived))/86400000)<=3?"ok":"late";
+    const hasText=!!(sel.complaintText?.trim());
+    const sc=STATUS_COLORS[sel.status]||{bg:"#f3f4f6",color:"#374151"};
+    return(<div style={{minHeight:"100vh",background:"#f8fafc",display:"flex",flexDirection:"column"}}>
+      {piiModal&&<PiiModal issues={piiModal.issues}onProceed={piiModal.onProceed}onEdit={()=>setPiiModal(null)}/>}
+      {showInterview&&<InterviewPanel category={sel.category}onSubmit={s=>generateDraft(s)}onSkip={()=>generateDraft("")}/>}
+      <div style={{background:"#1e3a5f",color:"white",padding:"16px 20px",flexShrink:0}}>
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start"}}>
+          <div style={{display:"flex",alignItems:"flex-start",gap:12}}>
+            <button onClick={()=>setScreen("dashboard")}style={{background:"none",border:"none",color:"#93c5fd",cursor:"pointer",fontSize:14,marginTop:2}}>← Back</button>
+            <div>
+              <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+                <span style={{fontWeight:700}}>{sel.ref}</span>
+                <span style={{fontSize:10,fontWeight:600,padding:"2px 8px",borderRadius:20,background:sc.bg,color:sc.color}}>{sel.status}</span>
+                {sel.escalationStatus!=="None"&&<span style={{fontSize:10,fontWeight:600,padding:"2px 8px",borderRadius:20,background:"#dc2626",color:"white"}}>⚠ {sel.escalationStatus}</span>}
+                {hasText&&<span style={{fontSize:10,fontWeight:600,padding:"2px 8px",borderRadius:20,background:"#0369a1",color:"white"}}>📄</span>}
+              </div>
+              <div style={{fontSize:11,color:"#93c5fd",marginTop:2,display:"flex",alignItems:"center",gap:8}}>{sel.category}{syncing&&<span style={{display:"flex",alignItems:"center",gap:4}}><Spinner size={10}/> Saving…</span>}</div>
+            </div>
+          </div>
+          <div style={{textAlign:"right"}}><div style={{fontSize:10,color:"#93c5fd"}}>Compliance</div><div style={{fontWeight:800,fontSize:20}}>{done}/10</div></div>
+        </div>
+        <div style={{marginTop:10,background:"#1e40af",borderRadius:4,height:6}}><div style={{width:(pct*100)+"%",height:6,background:"#38bdf8",borderRadius:4,transition:"width 0.3s"}}/></div>
+      </div>
+      <div style={{display:"flex",background:"#1e3a5f",borderBottom:"1px solid #1e40af",flexShrink:0,overflowX:"auto"}}>
+        {[["details","📋 Details"],["complaint","📄 Complaint"],["checklist","✅ ("+done+"/10)"],["response","✉️ Response"]].map(([k,l])=>(<button key={k}onClick={()=>setTab(k)}style={{padding:"10px 12px",border:"none",background:"transparent",cursor:"pointer",fontSize:11,fontWeight:600,whiteSpace:"nowrap",color:tab===k?"white":"#93c5fd",borderBottom:tab===k?"2px solid #38bdf8":"2px solid transparent"}}>{l}</button>))}
+      </div>
+      <div style={{flex:1,overflowY:"auto",padding:16}}>
+        <div style={{maxWidth:620,margin:"0 auto",display:"flex",flexDirection:"column",gap:12}}>
+          {tab==="details"&&(<><IGBanner/><div style={{background:"white",borderRadius:12,border:"1px solid #f3f4f6",padding:20,display:"flex",flexDirection:"column",gap:16}}>
+            <div><div style={{fontSize:11,fontWeight:600,color:"#9ca3af",textTransform:"uppercase",letterSpacing:0.5,marginBottom:4}}>Complaint Summary</div><p style={{fontSize:14,color:"#374151",lineHeight:1.6,margin:0}}>{sel.summary}</p><PiiInline text={sel.summary}/></div>
+            <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:16}}>
+              <div><div style={{fontSize:11,fontWeight:600,color:"#9ca3af",textTransform:"uppercase",letterSpacing:0.5,marginBottom:4}}>Date Received</div><div style={{fontSize:14,color:"#374151"}}>{sel.dateReceived}</div></div>
+              <div><div style={{fontSize:11,fontWeight:600,color:"#9ca3af",textTransform:"uppercase",letterSpacing:0.5,marginBottom:4}}>Acknowledged</div>{sel.dateAcknowledged?<div style={{fontSize:14,color:"#374151"}}>{sel.dateAcknowledged}{as==="ok"?<span style={{color:"#059669",fontWeight:600}}> ✓</span>:as==="late"?<span style={{color:"#f97316",fontWeight:600}}> Late</span>:null}</div>:<div style={{fontSize:14,color:"#ef4444",fontWeight:500}}>Not acknowledged</div>}</div>
+            </div>
+            {[{label:"Status",key:"status",opts:STATUSES},{label:"Escalation",key:"escalationStatus",opts:ESCALATION}].map(f=>(<div key={f.key}><label style={{display:"block",fontSize:11,fontWeight:600,color:"#9ca3af",textTransform:"uppercase",letterSpacing:0.5,marginBottom:4}}>{f.label}</label><select value={sel[f.key]}onChange={e=>updateC(sel.id,{[f.key]:e.target.value})}style={{border:"1px solid #e5e7eb",borderRadius:8,padding:"8px 12px",fontSize:14,outline:"none",background:"white"}}>{f.opts.map(o=><option key={o}>{o}</option>)}</select></div>))}
+            <div><label style={{display:"block",fontSize:11,fontWeight:600,color:"#9ca3af",textTransform:"uppercase",letterSpacing:0.5,marginBottom:4}}>Outcome &amp; Resolution Notes</label><textarea rows={5}value={sel.outcomeNotes||""}onChange={e=>updateC(sel.id,{outcomeNotes:e.target.value})}placeholder="Record investigation findings and actions. No patient names, contact details, or NHS numbers."style={{width:"100%",border:"1px solid #e5e7eb",borderRadius:8,padding:"8px 12px",fontSize:14,outline:"none",resize:"none",boxSizing:"border-box"}}/><PiiInline text={sel.outcomeNotes||""}/></div>
+          </div></>)}
+          {tab==="complaint"&&<ComplaintTextPanel value={sel.complaintText||""}onChange={v=>updateC(sel.id,{complaintText:v})}/>}
+          {tab==="checklist"&&(<div style={{background:"white",borderRadius:12,border:"1px solid #f3f4f6",padding:20}}>
+            <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:8}}><span style={{fontWeight:600,fontSize:14,color:"#1f2937"}}>NHS / CQC / PHSO Compliance</span><span style={{fontWeight:700,fontSize:14,color:"#1d4ed8"}}>{done}/10</span></div>
+            <div style={{background:"#f3f4f6",borderRadius:4,height:8,marginBottom:16}}><div style={{width:(pct*100)+"%",height:8,background:"#1d4ed8",borderRadius:4,transition:"width 0.3s"}}/></div>
+            {pct===1&&<div style={{background:"#ecfdf5",border:"1px solid #a7f3d0",borderRadius:8,padding:"10px 16px",marginBottom:12,color:"#065f46",fontSize:13,fontWeight:500,textAlign:"center"}}>✓ All compliance steps complete</div>}
+            <div style={{display:"flex",flexDirection:"column",gap:6}}>
+              {COMPLIANCE_ITEMS.map(item=>{const checked=sel.compliance[item.id];return(<div key={item.id}onClick={()=>updateC(sel.id,{compliance:{...sel.compliance,[item.id]:!checked}})}style={{display:"flex",alignItems:"flex-start",gap:12,padding:"10px 12px",borderRadius:8,cursor:"pointer",background:checked?"#ecfdf5":"transparent"}}><CB checked={checked}onClick={()=>{}}/><span style={{fontSize:14,color:checked?"#9ca3af":"#374151",textDecoration:checked?"line-through":"none",lineHeight:1.4,marginTop:2}}>{item.label}</span></div>);})}
+            </div>
+          </div>)}
+          {tab==="response"&&(<>
+            <div style={{borderRadius:12,border:"1px solid",padding:"12px 16px",fontSize:12,display:"flex",alignItems:"flex-start",gap:10,background:repoCount>0?"#f5f3ff":"#f8fafc",borderColor:repoCount>0?"#c4b5fd":"#e5e7eb",color:repoCount>0?"#5b21b6":"#6b7280"}}>
+              <span style={{fontSize:18,flexShrink:0}}>🗄️</span>
+              <div>{repoCount>0?<><strong>{repoCount} response{repoCount>1?"s":""}</strong> from the shared repository will train this draft.</>:<>No repository examples for <strong>{sel.category}</strong> yet.</>}</div>
+            </div>
+            {hasText?<div style={{borderRadius:12,border:"1px solid #bae6fd",padding:"12px 16px",fontSize:12,display:"flex",alignItems:"flex-start",gap:10,background:"#e0f2fe",color:"#0369a1"}}><span style={{fontSize:18,flexShrink:0}}>📄</span><div><strong>Complaint text provided.</strong> The AI will address each specific concern raised.</div></div>:<div style={{borderRadius:12,border:"1px solid #e5e7eb",padding:"12px 16px",fontSize:12,display:"flex",alignItems:"flex-start",gap:10,background:"#f8fafc",color:"#6b7280"}}><span style={{fontSize:18,flexShrink:0}}>📄</span><div>No complaint text added. <button onClick={()=>setTab("complaint")}style={{background:"none",border:"none",color:"#0369a1",cursor:"pointer",fontWeight:600,fontSize:12,padding:0}}>Add it in the Complaint tab</button> for a more targeted draft.</div></div>}
+            {!generating&&!sel.draftResponse&&<div style={{background:"#fffbeb",border:"1px solid #fde68a",borderRadius:12,padding:"14px 16px",display:"flex",alignItems:"flex-start",gap:10}}><span style={{fontSize:20,flexShrink:0}}>🔎</span><div><div style={{fontWeight:700,fontSize:13,color:"#78350f",marginBottom:4}}>Investigation questions available</div><div style={{fontSize:12,color:"#92400e",lineHeight:1.5}}>Answer tailored questions about your investigation — phone records, clinician input, actions taken and more.</div></div></div>}
+            <div style={{background:"white",borderRadius:12,border:"1px solid #f3f4f6",padding:20}}>
+              <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",marginBottom:16,flexWrap:"wrap",gap:10}}>
+                <div><div style={{fontWeight:600,fontSize:14,color:"#1f2937"}}>AI-Drafted Response Letter</div><div style={{fontSize:11,color:"#9ca3af",marginTop:2}}>NHS England · CQC · PHSO compliant</div></div>
+                <div style={{display:"flex",gap:8,flexWrap:"wrap"}}>
+                  {!generating&&<button onClick={()=>setShowInterview(true)}style={{background:"#fffbeb",color:"#78350f",border:"1px solid #fde68a",borderRadius:8,padding:"8px 12px",fontSize:12,fontWeight:600,cursor:"pointer"}}>🔎 Answer questions first</button>}
+                  <button onClick={()=>generateDraft("")}disabled={generating}style={{background:generating?"#e5e7eb":"#1e3a5f",color:generating?"#9ca3af":"white",border:"none",borderRadius:8,padding:"8px 12px",fontSize:12,fontWeight:600,cursor:generating?"not-allowed":"pointer",display:"flex",alignItems:"center",gap:6}}>
+                    {generating?<><Spinner/>Drafting…</>:sel.draftResponse?"Quick regenerate":"Quick draft"}
+                  </button>
+                </div>
+              </div>
+              {generating&&<div style={{textAlign:"center",padding:"48px 0",color:"#9ca3af"}}><div style={{fontSize:36,marginBottom:12}}>✉️</div><div style={{fontSize:14}}>Drafting your response…</div></div>}
+              {!generating&&sel.draftResponse&&(<>
+                <textarea rows={20}value={sel.draftResponse||""}onChange={e=>updateC(sel.id,{draftResponse:e.target.value})}style={{width:"100%",border:"1px solid #e5e7eb",borderRadius:8,padding:"10px 12px",fontSize:13,outline:"none",resize:"none",fontFamily:"monospace",lineHeight:1.6,boxSizing:"border-box"}}/>
+                <PiiInline text={sel.draftResponse||""}/>
+                <div style={{marginTop:12,display:"flex",justifyContent:"space-between",alignItems:"center",flexWrap:"wrap",gap:8}}>
+                  <span style={{fontSize:11,color:"#9ca3af"}}>Edit before sending. Have a clinician review clinical care responses.</span>
+                  <button onClick={attemptSaveToRepo}style={{background:"#f5f3ff",color:"#5b21b6",border:"1px solid #c4b5fd",borderRadius:8,padding:"7px 12px",fontSize:12,fontWeight:600,cursor:"pointer"}}>🗄️ Save to Shared Repository</button>
+                </div>
+                {saveMsg&&<div style={{marginTop:8,textAlign:"center",fontSize:12,color:"#059669",fontWeight:600}}>{saveMsg} ✓</div>}
+              </>)}
+              {!generating&&!sel.draftResponse&&<div style={{textAlign:"center",padding:"32px 0",color:"#9ca3af"}}><div style={{fontSize:36,marginBottom:12}}>✉️</div><div style={{fontSize:14,fontWeight:500,color:"#6b7280",marginBottom:4}}>Ready to draft</div><div style={{fontSize:12,color:"#d1d5db"}}>Answer investigation questions for the most specific response, or quick draft to generate immediately.</div></div>}
+            </div>
+          </>)}
+        </div>
+      </div>
+    </div>);}
+
+  // REPOSITORY
+  if(screen==="repository")return(<div style={{minHeight:"100vh",background:"#f8fafc",display:"flex",flexDirection:"column"}}>
+    {piiModal&&<PiiModal issues={piiModal.issues}onProceed={piiModal.onProceed}onEdit={()=>setPiiModal(null)}/>}
+    <div style={{background:"#1e3a5f",color:"white",padding:"16px 20px",display:"flex",justifyContent:"space-between",alignItems:"center"}}>
+      <div><div style={{fontWeight:700,fontSize:16}}>Response Repository</div><SyncStatus/></div>
+      <button onClick={()=>setScreen("addRepo")}style={{background:"#7c3aed",color:"white",border:"none",borderRadius:8,padding:"8px 14px",fontWeight:600,fontSize:12,cursor:"pointer"}}>+ Add Response</button>
+    </div>
+    {repo.length===0?(<div style={{flex:1,display:"flex",flexDirection:"column",alignItems:"center",justifyContent:"center",textAlign:"center",padding:"40px 32px",color:"#9ca3af"}}><div style={{fontSize:52,marginBottom:16}}>🗄️</div><div style={{fontWeight:600,color:"#374151",fontSize:16,marginBottom:8}}>No responses saved yet</div><p style={{fontSize:14,lineHeight:1.6,maxWidth:300,marginBottom:20}}>Add approved, anonymised responses to train the AI on your practice's style.</p><button onClick={()=>setScreen("addRepo")}style={{background:"#7c3aed",color:"white",border:"none",borderRadius:8,padding:"10px 20px",fontWeight:600,fontSize:14,cursor:"pointer"}}>+ Add First Response</button></div>):(
+    <div style={{flex:1,overflowY:"auto",padding:"12px 16px",display:"flex",flexDirection:"column",gap:10}}>
+      <div style={{background:"white",borderRadius:12,border:"1px solid #f3f4f6",padding:16}}>
+        <div style={{fontSize:11,fontWeight:600,color:"#9ca3af",textTransform:"uppercase",letterSpacing:0.5,marginBottom:12}}>Training Coverage by Category</div>
+        {CATEGORIES.map(cat=>{const count=repo.filter(r=>r.category===cat).length;if(!count)return null;return(<div key={cat}style={{display:"flex",alignItems:"center",gap:10,marginBottom:8}}><span style={{fontSize:12,color:"#374151",width:160,flexShrink:0,overflow:"hidden",textOverflow:"ellipsis",whiteSpace:"nowrap"}}>{cat}</span><div style={{flex:1,background:"#f3f4f6",borderRadius:4,height:6}}><div style={{width:Math.min((count/3)*100,100)+"%",height:6,background:"#7c3aed",borderRadius:4}}/></div><span style={{fontSize:12,fontWeight:600,color:"#6b7280",width:64,textAlign:"right"}}>{count} example{count!==1?"s":""}</span></div>);})}
+        <div style={{fontSize:10,color:"#d1d5db",marginTop:8}}>Bars fill at 3 examples per category</div>
+      </div>
+      {repo.map(entry=>{const epii=detectPII((entry.finalResponse||"")+" "+(entry.summary||"")+" "+(entry.label||""));return(<div key={entry.id}style={{background:"white",borderRadius:12,border:epii.length?"1px solid #fecaca":"1px solid #f3f4f6",padding:16}}>
+        {epii.length>0&&<div style={{background:"#fef2f2",border:"1px solid #fecaca",borderRadius:8,padding:"8px 12px",marginBottom:10,fontSize:11,color:"#991b1b",display:"flex",alignItems:"flex-start",gap:8}}><span>⚠️</span><div><strong>Possible identifiable data:</strong> {epii.map(p=>p.label).join(", ")}.</div></div>}
+        <div style={{display:"flex",justifyContent:"space-between",alignItems:"flex-start",marginBottom:8}}>
+          <div style={{display:"flex",alignItems:"center",gap:8,flexWrap:"wrap"}}><span style={{fontSize:11,fontWeight:700,color:"#5b21b6",background:"#f5f3ff",border:"1px solid #ddd6fe",padding:"2px 8px",borderRadius:20}}>{entry.category}</span>{entry.source==="manual"&&<span style={{fontSize:10,color:"#9ca3af",fontWeight:500}}>Manual</span>}</div>
+          <div style={{display:"flex",alignItems:"center",gap:8}}><span style={{fontSize:10,color:"#d1d5db"}}>{entry.addedAt}</span><button onClick={()=>setDeleteId(entry.id)}style={{background:"none",border:"none",color:"#d1d5db",cursor:"pointer",fontSize:14,fontWeight:700}}>✕</button></div>
+        </div>
+        <div style={{fontWeight:600,fontSize:14,color:"#374151",marginBottom:4}}>{entry.label}</div>
+        <div style={{fontSize:12,color:"#9ca3af",lineHeight:1.5,display:"-webkit-box",WebkitLineClamp:2,WebkitBoxOrient:"vertical",overflow:"hidden",marginBottom:8}}>{entry.summary}</div>
+        <details><summary style={{fontSize:12,color:"#7c3aed",cursor:"pointer",fontWeight:500}}>View response ▾</summary><pre style={{marginTop:8,fontSize:12,color:"#374151",whiteSpace:"pre-wrap",fontFamily:"monospace",background:"#f8fafc",borderRadius:8,padding:"10px 12px",border:"1px solid #f3f4f6",lineHeight:1.6,maxHeight:200,overflowY:"auto"}}>{entry.finalResponse}</pre></details>
+        {deleteId===entry.id&&<div style={{marginTop:10,background:"#fef2f2",border:"1px solid #fecaca",borderRadius:8,padding:"10px 14px",display:"flex",justifyContent:"space-between",alignItems:"center",gap:12}}><span style={{fontSize:13,color:"#b91c1c",fontWeight:500}}>Remove this entry?</span><div style={{display:"flex",gap:8}}><button onClick={()=>setDeleteId(null)}style={{background:"none",border:"none",fontSize:13,color:"#6b7280",cursor:"pointer",fontWeight:500}}>Cancel</button><button onClick={()=>deleteRepoEntry(entry.id)}style={{background:"#dc2626",color:"white",border:"none",borderRadius:6,padding:"5px 12px",fontSize:12,fontWeight:600,cursor:"pointer"}}>Remove</button></div></div>}
+      </div>);})}
+    </div>)}
+    <NavBar active="repository"/>
+  </div>);
+
+  // ADD REPO
+  if(screen==="addRepo"){const canAdd=newR.summary&&newR.finalResponse;return(<div style={{minHeight:"100vh",background:"#f8fafc",display:"flex",flexDirection:"column"}}>
+    {piiModal&&<PiiModal issues={piiModal.issues}onProceed={piiModal.onProceed}onEdit={()=>setPiiModal(null)}/>}
+    <div style={{background:"#1e3a5f",color:"white",padding:"16px 20px",display:"flex",alignItems:"center",gap:12}}>
+      <button onClick={()=>setScreen("repository")}style={{background:"none",border:"none",color:"#93c5fd",cursor:"pointer",fontSize:14}}>← Back</button>
+      <span style={{fontWeight:700,fontSize:16}}>Add Approved Response</span>
+    </div>
+    <div style={{flex:1,overflowY:"auto",padding:16}}><IGBanner/>
+      <div style={{background:"white",borderRadius:12,border:"1px solid #f3f4f6",padding:20,maxWidth:520,margin:"0 auto",display:"flex",flexDirection:"column",gap:16}}>
+        <div><label style={{display:"block",fontSize:11,fontWeight:600,color:"#9ca3af",textTransform:"uppercase",letterSpacing:0.5,marginBottom:4}}>Label / Reference</label><input type="text"value={newR.label}onChange={e=>setNewR(p=>({...p,label:e.target.value}))}placeholder="e.g. COMP-003 — do not use patient name"style={{width:"100%",border:"1px solid #e5e7eb",borderRadius:8,padding:"8px 12px",fontSize:14,outline:"none",boxSizing:"border-box"}}/><PiiInline text={newR.label}/></div>
+        <div><label style={{display:"block",fontSize:11,fontWeight:600,color:"#9ca3af",textTransform:"uppercase",letterSpacing:0.5,marginBottom:4}}>Category *</label><select value={newR.category}onChange={e=>setNewR(p=>({...p,category:e.target.value}))}style={{width:"100%",border:"1px solid #e5e7eb",borderRadius:8,padding:"8px 12px",fontSize:14,outline:"none",background:"white"}}>{CATEGORIES.map(c=><option key={c}>{c}</option>)}</select></div>
+        <div><label style={{display:"block",fontSize:11,fontWeight:600,color:"#9ca3af",textTransform:"uppercase",letterSpacing:0.5,marginBottom:4}}>Complaint Summary *</label><textarea rows={3}value={newR.summary}onChange={e=>setNewR(p=>({...p,summary:e.target.value}))}placeholder="Anonymous description — no names or identifying details"style={{width:"100%",border:"1px solid #e5e7eb",borderRadius:8,padding:"8px 12px",fontSize:14,outline:"none",resize:"none",boxSizing:"border-box"}}/><PiiInline text={newR.summary}/></div>
+        <div><label style={{display:"block",fontSize:11,fontWeight:600,color:"#9ca3af",textTransform:"uppercase",letterSpacing:0.5,marginBottom:4}}>Approved Response Letter *</label><p style={{margin:"0 0 6px",fontSize:11,color:"#9ca3af"}}>Paste after removing patient names, contact details, dates of birth, and NHS numbers.</p><textarea rows={14}value={newR.finalResponse}onChange={e=>setNewR(p=>({...p,finalResponse:e.target.value}))}placeholder="Paste the anonymised approved response letter here…"style={{width:"100%",border:"1px solid #e5e7eb",borderRadius:8,padding:"8px 12px",fontSize:13,outline:"none",resize:"none",fontFamily:"monospace",lineHeight:1.6,boxSizing:"border-box"}}/><PiiInline text={newR.finalResponse}/></div>
+        {repoMsg&&<div style={{textAlign:"center",fontSize:13,color:"#059669",fontWeight:600}}>{repoMsg} ✓</div>}
+        <button onClick={attemptAddManual}disabled={!canAdd}style={{background:canAdd?"#7c3aed":"#e5e7eb",color:canAdd?"white":"#9ca3af",border:"none",borderRadius:8,padding:12,fontWeight:600,fontSize:14,cursor:canAdd?"pointer":"not-allowed"}}>Save to Shared Repository</button>
+      </div>
+    </div>
+  </div>);}
+
+  return null;
+}
+
+ReactDOM.createRoot(document.getElementById('root')).render(<App/>);
+</script>
+</body>
+</html>
